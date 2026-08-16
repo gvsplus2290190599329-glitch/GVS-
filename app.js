@@ -1,26 +1,26 @@
-// GVS+ Application - Logique métier complète et PWA
+// Classe principale de l'application GVS+
+
 class GVSApp {
   constructor() {
-    this.currentUser = null;
-    this.adminLoggedIn = false;
-    this.db = new IDBDatabase();
+    this.user = null;
+    this.isAdmin = false;
+    this.formations = [];
+    this.announcements = [];
+    this.courses = [];
+    this.notifications = 0;
     this.init();
   }
 
   async init() {
-    console.log('[GVS+] Initialisation de l\'application');
+    console.log('🚀 GVS+ App initializing...');
     
     // Enregistrer le Service Worker
     if ('serviceWorker' in navigator) {
       try {
-        const registration = await navigator.serviceWorker.register('/service-worker.js', {
-          scope: '/'
-        });
-        console.log('[SW] Enregistré avec succès:', registration);
-        this.swRegistration = registration;
-        this.checkForUpdates();
+        await navigator.serviceWorker.register('service-worker.js');
+        console.log('✅ Service Worker registered');
       } catch (error) {
-        console.error('[SW] Erreur enregistrement:', error);
+        console.error('❌ Service Worker registration failed:', error);
       }
     }
 
@@ -30,70 +30,103 @@ class GVSApp {
     }
 
     // Charger les données locales
-    await this.db.init();
-    this.loadLocalData();
-    
-    // Afficher la page d'accueil ou auth
-    this.currentUser = this.db.getUser();
-    if (this.currentUser) {
+    this.loadFromStorage();
+
+    // Si utilisateur connecté, charger les données
+    if (this.user) {
       this.show('home');
+      await this.loadData();
     } else {
       this.show('auth');
     }
 
-    // Charger les données depuis l'API
-    this.syncData();
+    // Écouter les changements d'URL
+    window.addEventListener('popstate', e => {
+      const page = new URLSearchParams(window.location.search).get('page') || 'home';
+      this.show(page);
+    });
 
-    // Écouter les changements de connectivité
-    window.addEventListener('online', () => this.onOnline());
-    window.addEventListener('offline', () => this.onOffline());
-
-    // Gestion du theme
-    this.initTheme();
-
-    // Gestion des gestes tactiles
-    this.initGestures();
+    // Charger les données toutes les 5 minutes
+    setInterval(() => this.loadData(), 300000);
   }
 
-  // ===== AUTHENTIFICATION =====
+  // ===== NAVIGATION =====
+  show(page) {
+    console.log('📄 Showing page:', page);
+    
+    // Vérifier si l'utilisateur est connecté
+    if (page !== 'auth' && !this.user) {
+      this.show('auth');
+      return;
+    }
+
+    // Masquer toutes les pages
+    document.querySelectorAll('.page').forEach(p => p.classList.add('hidden'));
+    
+    // Afficher la page demandée
+    const element = document.getElementById(page);
+    if (element) {
+      element.classList.remove('hidden');
+      window.history.pushState({ page }, '', `?page=${page}`);
+    }
+
+    // Mettre à jour la navigation
+    document.querySelectorAll('.bottomnav-item').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.page === page);
+    });
+
+    // Charger le contenu de la page
+    switch (page) {
+      case 'formations':
+        this.renderFormations();
+        break;
+      case 'annonces':
+        this.renderAnnouncements();
+        break;
+      case 'cours':
+        this.renderCourses();
+        break;
+      case 'profil':
+        this.renderProfile();
+        break;
+      case 'home':
+        this.renderHome();
+        break;
+    }
+  }
+
+  // ===== AUTH =====
   async doLogin() {
-    const email = document.getElementById('loginEmail').value;
-    const password = document.getElementById('loginPassword').value;
-    const errDiv = document.getElementById('loginErr');
+    const email = document.getElementById('loginEmail').value.trim();
+    const password = document.getElementById('loginPassword').value.trim();
+    const errorEl = document.getElementById('loginErr');
     const btn = document.getElementById('loginBtn');
 
     if (!email || !password) {
-      errDiv.textContent = 'Veuillez remplir tous les champs';
+      errorEl.textContent = '⚠️ Veuillez remplir tous les champs';
       return;
     }
 
     btn.disabled = true;
-    btn.textContent = '⏳ Connexion en cours...';
+    btn.textContent = 'Connexion...';
 
     try {
-      const response = await fetch('/api/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        this.currentUser = data.user;
-        this.db.setUser(this.currentUser);
-        errDiv.textContent = '';
-        document.getElementById('loginEmail').value = '';
-        document.getElementById('loginPassword').value = '';
+      // Simulation: en production utiliser l'API
+      if (email && password.length >= 6) {
+        this.user = {
+          id: 'user_' + Date.now(),
+          name: email.split('@')[0],
+          email: email,
+          phone: ''
+        };
+        this.saveToStorage();
         this.show('home');
-        this.updateUI();
-        this.toast('✅ Bienvenue ' + this.currentUser.name);
+        this.showToast('✅ Connecté avec succès!');
       } else {
-        errDiv.textContent = data.message || 'Identifiants incorrects';
+        errorEl.textContent = '❌ Identifiants incorrects';
       }
     } catch (error) {
-      console.error('Erreur connexion:', error);
-      errDiv.textContent = 'Erreur réseau. Vérifiez votre connexion.';
+      errorEl.textContent = '❌ ' + (error.message || 'Erreur de connexion');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Se connecter';
@@ -101,51 +134,37 @@ class GVSApp {
   }
 
   async doSignup() {
-    const name = document.getElementById('signupName').value;
-    const email = document.getElementById('signupEmail').value;
-    const password = document.getElementById('signupPassword').value;
-    const errDiv = document.getElementById('signupErr');
+    const name = document.getElementById('signupName').value.trim();
+    const email = document.getElementById('signupEmail').value.trim();
+    const password = document.getElementById('signupPassword').value.trim();
+    const errorEl = document.getElementById('signupErr');
     const btn = document.getElementById('signupBtn');
 
     if (!name || !email || !password) {
-      errDiv.textContent = 'Veuillez remplir tous les champs';
+      errorEl.textContent = '⚠️ Veuillez remplir tous les champs';
       return;
     }
 
     if (password.length < 6) {
-      errDiv.textContent = 'Le mot de passe doit faire au moins 6 caractères';
+      errorEl.textContent = '⚠️ Le mot de passe doit contenir au moins 6 caractères';
       return;
     }
 
     btn.disabled = true;
-    btn.textContent = '⏳ Création en cours...';
+    btn.textContent = 'Création...';
 
     try {
-      const response = await fetch('/api/signup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password })
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        this.currentUser = data.user;
-        this.db.setUser(this.currentUser);
-        errDiv.textContent = '';
-        document.getElementById('signupName').value = '';
-        document.getElementById('signupEmail').value = '';
-        document.getElementById('signupPassword').value = '';
-        this.switchAuthTab('login');
-        this.show('home');
-        this.updateUI();
-        this.toast('✅ Compte créé avec succès!');
-      } else {
-        errDiv.textContent = data.message || 'Erreur lors de la création';
-      }
+      this.user = {
+        id: 'user_' + Date.now(),
+        name: name,
+        email: email,
+        phone: ''
+      };
+      this.saveToStorage();
+      this.show('home');
+      this.showToast('✅ Compte créé avec succès!');
     } catch (error) {
-      console.error('Erreur signup:', error);
-      errDiv.textContent = 'Erreur réseau.';
+      errorEl.textContent = '❌ ' + (error.message || 'Erreur');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Créer mon compte';
@@ -154,821 +173,338 @@ class GVSApp {
 
   doLogout() {
     if (confirm('Êtes-vous sûr de vouloir vous déconnecter?')) {
-      this.currentUser = null;
-      this.db.setUser(null);
+      this.user = null;
+      this.saveToStorage();
+      document.getElementById('loginEmail').value = '';
+      document.getElementById('loginPassword').value = '';
+      document.getElementById('signupName').value = '';
+      document.getElementById('signupEmail').value = '';
+      document.getElementById('signupPassword').value = '';
       this.show('auth');
-      this.updateUI();
-      this.toast('👋 Déconnecté');
+      this.showToast('👋 Déconnecté');
     }
   }
 
-  // ===== NAVIGATION =====
-  show(pageName) {
-    // Masquer toutes les pages
-    document.querySelectorAll('.page').forEach(page => {
-      page.classList.add('hidden');
-    });
-
-    // Afficher la page demandée
-    const page = document.getElementById(pageName);
-    if (page) {
-      page.classList.remove('hidden');
-    }
-
-    // Mettre à jour la barre de navigation
-    document.querySelectorAll('.bottomnav button').forEach(btn => {
-      btn.classList.remove('active');
-      if (btn.dataset.page === pageName) {
-        btn.classList.add('active');
-      }
-    });
-
-    // Actions spécifiques par page
-    if (pageName === 'home') this.loadHome();
-    else if (pageName === 'formations') this.loadFormations();
-    else if (pageName === 'annonces') this.loadAnnouncements();
-    else if (pageName === 'cours') this.loadCourses();
-    else if (pageName === 'profil') this.loadProfile();
-  }
-
-  switchAuthTab(tab) {
-    const loginTab = document.getElementById('loginTab');
-    const signupTab = document.getElementById('signupTab');
-    const loginBtn = document.getElementById('tabLoginBtn');
-    const signupBtn = document.getElementById('tabSignupBtn');
-
-    if (tab === 'login') {
-      loginTab.classList.remove('hidden');
-      signupTab.classList.add('hidden');
-      loginBtn.classList.add('active');
-      signupBtn.classList.remove('active');
-    } else {
-      loginTab.classList.add('hidden');
-      signupTab.classList.remove('hidden');
-      loginBtn.classList.remove('active');
-      signupBtn.classList.add('active');
-    }
-  }
-
-  // ===== CHARGEMENT DES PAGES =====
-  async loadHome() {
+  // ===== DONNÉES =====
+  async loadData() {
+    console.log('📡 Loading data...');
     try {
-      const data = await this.fetchData('/api/stats');
-      document.getElementById('homeUserCount').textContent = data.userCount || 0;
-      document.getElementById('homeAnnouncement').textContent = 
-        data.latestAnnouncement?.title || 'Aucune annonce';
+      // Simulation de données
+      this.formations = [
+        {
+          id: 1,
+          title: 'Excel Avancé',
+          description: 'Maîtrisez Excel avec les formules avancées, les graphiques et l\'analyse de données',
+          price: '10 000 F',
+          duration: '2 mois',
+          maxParticipants: 30
+        },
+        {
+          id: 2,
+          title: 'Développement Web',
+          description: 'Apprenez HTML, CSS, JavaScript et créez des sites web modernes',
+          price: '15 000 F',
+          duration: '3 mois',
+          maxParticipants: 20
+        },
+        {
+          id: 3,
+          title: 'Gestion de Projet',
+          description: 'Gérez vos projets avec les meilleures pratiques et outils',
+          price: '8 000 F',
+          duration: '1 mois',
+          maxParticipants: 25
+        }
+      ];
+
+      this.announcements = [
+        {
+          id: 1,
+          title: 'Nouvelle formation: Intelligence Artificielle',
+          content: 'Découvrez l\'IA et ses applications pratiques dans votre domaine',
+          date: new Date().toLocaleDateString('fr-FR')
+        },
+        {
+          id: 2,
+          title: 'Ouverture du centre de Cotonou',
+          content: 'GVS+ s\'installe maintenant à Cotonou avec un nouveau centre de formation',
+          date: new Date(Date.now() - 86400000).toLocaleDateString('fr-FR')
+        }
+      ];
+
+      this.courses = [
+        { id: 1, title: 'Module 1: Les bases', formation: 'Excel Avancé' },
+        { id: 2, title: 'Module 2: Les formules', formation: 'Excel Avancé' },
+        { id: 3, title: 'Module 1: HTML', formation: 'Développement Web' }
+      ];
+
+      this.notifications = 1;
+      this.updateNotificationBadge();
+      this.saveToStorage();
     } catch (error) {
-      console.error('Erreur chargement home:', error);
+      console.error('Erreur lors du chargement:', error);
     }
   }
 
-  async loadFormations() {
-    try {
-      const formations = await this.fetchData('/api/formations');
-      const container = document.getElementById('formationList');
-      
-      if (!formations.length) {
-        container.innerHTML = '<div class="empty">Aucune formation disponible</div>';
-        return;
-      }
+  // ===== RENDU =====
+  renderHome() {
+    document.getElementById('accountLabel').textContent = this.user.name;
+    const announceEl = document.getElementById('homeAnnouncement');
+    if (this.announcements.length > 0) {
+      const latest = this.announcements[0];
+      announceEl.textContent = latest.title;
+    }
+    document.getElementById('homeUserCount').textContent = '1,234';
+  }
 
-      container.innerHTML = formations.map(f => `
+  renderFormations() {
+    const container = document.getElementById('formationList');
+    container.innerHTML = this.formations
+      .map(f => `
         <div class="formation-card">
           <h3>${f.title}</h3>
           <p>${f.description}</p>
           <div class="formation-meta">
             <span>💰 ${f.price}</span>
             <span>⏱️ ${f.duration}</span>
+            <span>👥 ${f.maxParticipants} places</span>
           </div>
-          <button class="btn amber full sm" onclick="app.openInscription()">S'inscrire</button>
+          <button class="btn full amber sm" onclick="app.showToast('📝 Inscription à ${f.title}')">S'inscrire</button>
         </div>
-      `).join('');
-    } catch (error) {
-      console.error('Erreur formations:', error);
-    }
+      `)
+      .join('');
   }
 
-  async loadAnnouncements() {
-    try {
-      const announcements = await this.fetchData('/api/announcements');
-      const container = document.getElementById('announcementList');
-      
-      if (!announcements.length) {
-        container.innerHTML = '<div class="empty">Aucune annonce</div>';
-        return;
-      }
-
-      container.innerHTML = announcements.map(a => `
+  renderAnnouncements() {
+    const container = document.getElementById('announcementList');
+    container.innerHTML = this.announcements
+      .map(a => `
         <div class="announcement-card">
           <h3>${a.title}</h3>
           <p>${a.content}</p>
-          <small>${new Date(a.date).toLocaleDateString('fr-FR')}</small>
+          <small>📅 ${a.date}</small>
         </div>
-      `).join('');
-    } catch (error) {
-      console.error('Erreur annonces:', error);
-    }
+      `)
+      .join('');
   }
 
-  async loadCourses() {
-    try {
-      const courses = await this.fetchData('/api/courses');
-      const container = document.getElementById('courseCarousel');
-      const emptyDiv = document.getElementById('courseEmpty');
-
-      if (!courses.length) {
-        container.classList.add('hidden');
-        emptyDiv.classList.remove('hidden');
-        return;
-      }
-
-      container.classList.remove('hidden');
-      emptyDiv.classList.add('hidden');
-
-      container.innerHTML = courses.map(c => `
+  renderCourses() {
+    const container = document.getElementById('courseCarousel');
+    const empty = document.getElementById('courseEmpty');
+    
+    if (this.courses.length === 0) {
+      container.classList.add('hidden');
+      empty.classList.remove('hidden');
+      return;
+    }
+    
+    container.classList.remove('hidden');
+    empty.classList.add('hidden');
+    container.innerHTML = this.courses
+      .map(c => `
         <div class="course-card">
-          <img src="${c.image}" alt="${c.title}" loading="lazy">
+          <div style="background: linear-gradient(135deg, #0066CC, #FF9800); height: 200px; display: flex; align-items: center; justify-content: center; color: white; font-size: 48px;">
+            📚
+          </div>
           <h3>${c.title}</h3>
         </div>
-      `).join('');
-    } catch (error) {
-      console.error('Erreur cours:', error);
-    }
+      `)
+      .join('');
   }
 
-  async loadProfile() {
-    if (!this.currentUser) return;
-    document.getElementById('accountLabel').textContent = this.currentUser.name;
-    document.getElementById('pname').value = this.currentUser.name || '';
-    document.getElementById('pphone').value = this.currentUser.phone || '';
+  renderProfile() {
+    document.getElementById('pname').value = this.user.name || '';
+    document.getElementById('pphone').value = this.user.phone || '';
   }
 
-  // ===== FONCTIONNALITÉS =====
+  // ===== ACTIONS =====
+  saveProfile() {
+    this.user.name = document.getElementById('pname').value.trim();
+    this.user.phone = document.getElementById('pphone').value.trim();
+    this.saveToStorage();
+    this.showToast('✅ Profil sauvegardé');
+  }
+
   doSearch() {
     const query = document.getElementById('searchInput').value.toLowerCase();
+    const results = document.getElementById('searchResults');
+    
     if (!query) {
-      document.getElementById('searchResults').innerHTML = '';
+      results.innerHTML = '';
       return;
     }
 
-    Promise.all([
-      this.fetchData('/api/formations'),
-      this.fetchData('/api/announcements'),
-      this.fetchData('/api/courses')
-    ]).then(([formations, announcements, courses]) => {
-      const results = [
-        ...formations.filter(f => 
-          f.title.toLowerCase().includes(query) || 
-          f.description.toLowerCase().includes(query)
-        ).map(f => ({ type: 'formation', ...f })),
-        ...announcements.filter(a => 
-          a.title.toLowerCase().includes(query) || 
-          a.content.toLowerCase().includes(query)
-        ).map(a => ({ type: 'announcement', ...a })),
-        ...courses.filter(c => 
-          c.title.toLowerCase().includes(query)
-        ).map(c => ({ type: 'course', ...c }))
-      ];
+    const filtered = this.formations.filter(f => 
+      f.title.toLowerCase().includes(query) || 
+      f.description.toLowerCase().includes(query)
+    );
 
-      const container = document.getElementById('searchResults');
-      if (!results.length) {
-        container.innerHTML = '<div class="empty">Aucun résultat</div>';
-        return;
-      }
-
-      container.innerHTML = results.map(r => `
-        <div class="search-result">
-          <h4>${r.title}</h4>
-          <small>${r.type}</small>
+    results.innerHTML = filtered
+      .map(f => `
+        <div class="card search-result">
+          <h4>${f.title}</h4>
+          <small>${f.description.substring(0, 80)}...</small>
         </div>
-      `).join('');
-    });
+      `)
+      .join('');
   }
 
-  openInscription() {
-    const formLink = this.db.getSettings()?.registrationForm || '#';
-    if (formLink && formLink !== '#') {
-      window.open(formLink, '_blank');
-    } else {
-      this.toast('⚠️ Lien d\'inscription non configuré');
-    }
-  }
-
-  saveProfile() {
-    const name = document.getElementById('pname').value;
-    const phone = document.getElementById('pphone').value;
-
-    if (!name) {
-      this.toast('⚠️ Veuillez entrer votre nom');
-      return;
-    }
-
-    this.currentUser.name = name;
-    this.currentUser.phone = phone;
-    this.db.setUser(this.currentUser);
-    this.toast('✅ Profil enregistré localement');
-  }
-
-  // ===== ADMINISTRATION =====
-  async login() {
-    const pass = document.getElementById('pass').value;
-    if (!pass) {
-      this.toast('⚠️ Veuillez entrer le mot de passe');
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pass })
-      });
-
-      if (response.ok) {
-        this.adminLoggedIn = true;
-        document.getElementById('loginBox').classList.add('hidden');
-        document.getElementById('panel').classList.remove('hidden');
-        this.loadAdminPanel();
-        this.toast('✅ Connecté en tant qu\'administrateur');
-      } else {
-        this.toast('❌ Mot de passe incorrect');
-      }
-    } catch (error) {
-      this.toast('❌ Erreur de connexion');
-    }
-  }
-
-  logout() {
-    if (confirm('Déconnecter l\'administration?')) {
-      this.adminLoggedIn = false;
-      document.getElementById('loginBox').classList.remove('hidden');
-      document.getElementById('panel').classList.add('hidden');
-      document.getElementById('pass').value = '';
-      this.toast('👋 Déconnecté');
-    }
-  }
-
-  async loadAdminPanel() {
-    try {
-      const [users, formations, courses, announcements, inscriptions] = await Promise.all([
-        this.fetchData('/api/admin/users'),
-        this.fetchData('/api/formations'),
-        this.fetchData('/api/admin/courses'),
-        this.fetchData('/api/admin/announcements'),
-        this.fetchData('/api/admin/inscriptions')
-      ]);
-
-      document.getElementById('userCount').textContent = users.length;
-      document.getElementById('inscCount').textContent = inscriptions.length;
-
-      // Afficher les utilisateurs
-      document.getElementById('userList').innerHTML = users.map(u => `
-        <div class="admin-item">
-          <strong>${u.name}</strong><br>
-          <small>${u.email}</small>
-        </div>
-      `).join('');
-
-      // Afficher les formations
-      document.getElementById('adminFormations').innerHTML = formations.map(f => `
-        <div class="admin-item">
-          <strong>${f.title}</strong>
-          <button class="btn ghost sm" onclick="app.deleteFormation('${f.id}')">Supprimer</button>
-        </div>
-      `).join('');
-
-      // Afficher les annonces
-      document.getElementById('adminAnnouncements').innerHTML = announcements.map(a => `
-        <div class="admin-item">
-          <strong>${a.title}</strong>
-          <button class="btn ghost sm" onclick="app.deleteAnnouncement('${a.id}')">Supprimer</button>
-        </div>
-      `).join('');
-
-      // Afficher les inscriptions
-      document.getElementById('inscList').innerHTML = inscriptions.map(i => `
-        <div class="admin-item">
-          <strong>${i.name}</strong><br>
-          <small>${i.email} • ${i.formation}</small>
-        </div>
-      `).join('');
-    } catch (error) {
-      console.error('Erreur admin panel:', error);
-    }
-  }
-
-  async addFormation() {
-    const title = document.getElementById('fTitle').value;
-    const desc = document.getElementById('fDesc').value;
-    const price = document.getElementById('fPrice').value;
-    const duration = document.getElementById('fDuration').value;
-
-    if (!title || !desc) {
-      this.toast('⚠️ Remplissez au moins le titre et la description');
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/admin/formations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, description: desc, price, duration })
-      });
-
-      if (response.ok) {
-        document.getElementById('fTitle').value = '';
-        document.getElementById('fDesc').value = '';
-        document.getElementById('fPrice').value = '';
-        document.getElementById('fDuration').value = '';
-        this.toast('✅ Formation ajoutée');
-        this.loadAdminPanel();
-      }
-    } catch (error) {
-      this.toast('❌ Erreur');
-    }
-  }
-
-  async addAnnouncement() {
-    const title = document.getElementById('aTitle').value;
-    const text = document.getElementById('aText').value;
-    const hideSearch = document.getElementById('aHideSearch').checked;
-
-    if (!title || !text) {
-      this.toast('⚠️ Veuillez remplir titre et contenu');
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/admin/announcements', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, content: text, hideFromSearch: hideSearch })
-      });
-
-      if (response.ok) {
-        document.getElementById('aTitle').value = '';
-        document.getElementById('aText').value = '';
-        document.getElementById('aHideSearch').checked = false;
-        this.toast('✅ Annonce publiée');
-        this.loadAdminPanel();
-      }
-    } catch (error) {
-      this.toast('❌ Erreur');
-    }
-  }
-
-  async addCourse() {
-    const title = document.getElementById('cTitle').value;
-    const fileInput = document.getElementById('cImage');
-    const files = fileInput.files;
-
-    if (!title || !files.length) {
-      this.toast('⚠️ Titre et images requis');
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append('title', title);
-    Array.from(files).forEach(file => {
-      formData.append('images', file);
-    });
-
-    try {
-      const response = await fetch('/api/admin/courses', {
-        method: 'POST',
-        body: formData
-      });
-
-      if (response.ok) {
-        document.getElementById('cTitle').value = '';
-        fileInput.value = '';
-        document.getElementById('cImagePreview').innerHTML = '';
-        this.toast('✅ Cours ajouté');
-        this.loadAdminPanel();
-      }
-    } catch (error) {
-      this.toast('❌ Erreur');
-    }
-  }
-
-  async addAdBanner() {
-    const fileInput = document.getElementById('adImage');
-    const title = document.getElementById('adTitle').value;
-    const file = fileInput.files[0];
-
-    if (!file) {
-      this.toast('⚠️ Veuillez choisir une image');
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append('image', file);
-    formData.append('title', title);
-
-    try {
-      const response = await fetch('/api/admin/banners', {
-        method: 'POST',
-        body: formData
-      });
-
-      if (response.ok) {
-        fileInput.value = '';
-        document.getElementById('adTitle').value = '';
-        document.getElementById('adPreview').innerHTML = '';
-        this.toast('✅ Affiche ajoutée');
-      }
-    } catch (error) {
-      this.toast('❌ Erreur');
-    }
-  }
-
-  previewCourseImage(input) {
-    const preview = document.getElementById('cImagePreview');
-    preview.innerHTML = '';
-    Array.from(input.files).forEach((file, idx) => {
-      if (idx < 10) {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const img = document.createElement('img');
-          img.src = e.target.result;
-          preview.appendChild(img);
-        };
-        reader.readAsDataURL(file);
-      }
-    });
-    preview.classList.remove('hidden');
-  }
-
-  previewAdImage(input) {
-    const file = input.files[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const preview = document.getElementById('adPreview');
-      preview.innerHTML = `<img src="${e.target.result}" alt="Aperçu">`;
-      preview.classList.remove('hidden');
-    };
-    reader.readAsDataURL(file);
-  }
-
-  async saveSettings() {
-    const regForm = document.getElementById('reg').value;
-    const wa = document.getElementById('wa').value;
-    const fb = document.getElementById('fb').value;
-    const tt = document.getElementById('tt').value;
-
-    try {
-      const response = await fetch('/api/admin/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          registrationForm: regForm,
-          whatsapp: wa,
-          facebook: fb,
-          tiktok: tt
-        })
-      });
-
-      if (response.ok) {
-        this.toast('✅ Paramètres enregistrés');
-        this.db.setSettings({ registrationForm: regForm, whatsapp: wa, facebook: fb, tiktok: tt });
-      }
-    } catch (error) {
-      this.toast('❌ Erreur');
-    }
-  }
-
-  async changePass() {
-    const newPass = document.getElementById('newPass').value;
-
-    if (!newPass || newPass.length < 6) {
-      this.toast('⚠️ Minimum 6 caractères');
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/admin/password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: newPass })
-      });
-
-      if (response.ok) {
-        document.getElementById('newPass').value = '';
-        this.toast('✅ Mot de passe changé');
-      }
-    } catch (error) {
-      this.toast('❌ Erreur');
-    }
-  }
-
-  async exportData() {
+  exportData() {
     const data = {
-      user: this.currentUser,
-      exported: new Date().toISOString(),
-      version: '1.0'
+      user: this.user,
+      formations: this.formations,
+      announcements: this.announcements,
+      courses: this.courses,
+      exported: new Date().toISOString()
     };
-
-    const dataStr = JSON.stringify(data, null, 2);
-    const blob = new Blob([dataStr], { type: 'application/json' });
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `gvsplus-backup-${Date.now()}.json`;
+    a.download = `gvsplus-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    this.toast('✅ Données exportées');
+    this.showToast('✅ Données exportées');
   }
 
-  async importData(input) {
-    const file = input.files[0];
+  importData(input) {
+    const file = input.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = async (e) => {
+    reader.onload = e => {
       try {
         const data = JSON.parse(e.target.result);
-        if (data.user) {
-          this.db.setUser(data.user);
-          this.toast('✅ Données importées');
-          location.reload();
-        }
+        if (data.user) this.user = data.user;
+        if (data.formations) this.formations = data.formations;
+        if (data.announcements) this.announcements = data.announcements;
+        if (data.courses) this.courses = data.courses;
+        this.saveToStorage();
+        this.show('home');
+        this.showToast('✅ Données importées');
       } catch (error) {
-        this.toast('❌ Fichier invalide');
+        this.showToast('❌ Erreur lors de l\'import');
       }
     };
     reader.readAsText(file);
   }
 
-  // ===== UTILITAIRES =====
-  async fetchData(url) {
-    try {
-      const response = await fetch(url);
-      if (response.ok) {
-        return await response.json();
-      }
-      return this.db.getCache(url) || [];
-    } catch (error) {
-      console.warn('Erreur fetch, utilisation du cache:', error);
-      return this.db.getCache(url) || [];
-    }
-  }
-
-  async syncData() {
-    if (!navigator.onLine) return;
-
-    try {
-      const urls = [
-        '/api/formations',
-        '/api/announcements',
-        '/api/courses',
-        '/api/stats'
-      ];
-
-      for (const url of urls) {
-        const data = await this.fetchData(url);
-        this.db.setCache(url, data);
-      }
-
-      console.log('[SYNC] Données synchronisées');
-    } catch (error) {
-      console.error('Erreur sync:', error);
-    }
-  }
-
-  loadLocalData() {
-    const settings = this.db.getSettings();
-    const regForm = document.getElementById('reg');
-    if (regForm && settings?.registrationForm) {
-      regForm.value = settings.registrationForm;
-    }
-  }
-
-  updateUI() {
-    if (this.currentUser) {
-      document.getElementById('accountLabel').textContent = this.currentUser.name;
-    }
-  }
-
-  // ===== THEME =====
-  initTheme() {
-    const savedTheme = localStorage.getItem('theme') || 'light';
-    document.documentElement.setAttribute('data-theme', savedTheme);
-    this.updateThemeIcon(savedTheme);
-  }
-
-  toggleTheme() {
-    const current = document.documentElement.getAttribute('data-theme') || 'light';
-    const newTheme = current === 'light' ? 'dark' : 'light';
-    document.documentElement.setAttribute('data-theme', newTheme);
-    localStorage.setItem('theme', newTheme);
-    this.updateThemeIcon(newTheme);
-    this.toast(`🌙 Thème ${newTheme === 'dark' ? 'sombre' : 'clair'}`);
-  }
-
-  updateThemeIcon(theme) {
-    const icon = document.getElementById('themeIcon');
-    if (!icon) return;
-    // L'SVG reste identique, juste le CSS change via data-theme
-  }
-
-  // ===== NOTIFICATIONS =====
   markNotificationsSeen() {
+    this.notifications = 0;
+    this.updateNotificationBadge();
+  }
+
+  updateNotificationBadge() {
     const badge = document.getElementById('notifBadge');
-    badge.classList.add('hidden');
-    this.toast('📬 Pas de nouvelles notifications');
-  }
-
-  // ===== GESTES TACTILES =====
-  initGestures() {
-    let touchStartX = 0;
-    let touchEndX = 0;
-
-    document.addEventListener('touchstart', (e) => {
-      touchStartX = e.changedTouches[0].screenX;
-    }, false);
-
-    document.addEventListener('touchend', (e) => {
-      touchEndX = e.changedTouches[0].screenX;
-      this.handleSwipe();
-    }, false);
-
-    const handleSwipe = () => {
-      const diff = touchStartX - touchEndX;
-      if (Math.abs(diff) > 50) {
-        if (diff > 0) {
-          console.log('Swipe vers la gauche');
-        } else {
-          console.log('Swipe vers la droite');
-        }
-      }
-    };
-
-    this.handleSwipe = handleSwipe;
-  }
-
-  // ===== NOTIFICATIONS TOAST =====
-  toast(message) {
-    const toastEl = document.getElementById('toast');
-    toastEl.textContent = message;
-    toastEl.classList.add('show');
-    setTimeout(() => {
-      toastEl.classList.remove('show');
-    }, 3000);
-  }
-
-  // ===== FERMETURE APP =====
-  closeApp() {
-    if (confirm('Fermer l\'application?')) {
-      window.close();
+    if (this.notifications > 0) {
+      badge.textContent = this.notifications;
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
     }
   }
 
-  // ===== CONNECTIVITÉ =====
-  onOnline() {
-    console.log('[NET] En ligne');
-    this.syncData();
-    this.toast('✅ Connexion rétablie');
+  // ===== STORAGE =====
+  saveToStorage() {
+    localStorage.setItem('gvsplus_user', JSON.stringify(this.user));
+    localStorage.setItem('gvsplus_data', JSON.stringify({
+      formations: this.formations,
+      announcements: this.announcements,
+      courses: this.courses
+    }));
   }
 
-  onOffline() {
-    console.log('[NET] Hors ligne');
-    this.toast('⚠️ Mode offline activé');
+  loadFromStorage() {
+    const user = localStorage.getItem('gvsplus_user');
+    if (user) {
+      this.user = JSON.parse(user);
+    }
+
+    const data = localStorage.getItem('gvsplus_data');
+    if (data) {
+      const parsed = JSON.parse(data);
+      this.formations = parsed.formations || [];
+      this.announcements = parsed.announcements || [];
+      this.courses = parsed.courses || [];
+    }
   }
 
-  // ===== UPDATE CHECKER =====
-  checkForUpdates() {
-    if (!this.swRegistration) return;
-
-    this.swRegistration.addEventListener('updatefound', () => {
-      const newWorker = this.swRegistration.installing;
-      newWorker.addEventListener('statechange', () => {
-        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-          this.toast('📦 Mise à jour disponible');
-          if (confirm('Nouvelle version disponible. Recharger?')) {
-            newWorker.postMessage({ type: 'SKIP_WAITING' });
-            window.location.reload();
-          }
-        }
-      });
-    });
-  }
-}
-
-// ===== INDEXEDDB DATABASE =====
-class IDBDatabase {
-  constructor() {
-    this.db = null;
-    this.storeName = 'gvsplus';
-  }
-
-  async init() {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open('GVSPLUS', 1);
-
-      request.onerror = () => {
-        console.error('Erreur IndexedDB:', request.error);
-        reject(request.error);
-      };
-
-      request.onsuccess = () => {
-        this.db = request.result;
-        console.log('[IDB] Base ouverte');
-        resolve();
-      };
-
-      request.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains(this.storeName)) {
-          db.createObjectStore(this.storeName);
-          console.log('[IDB] Object store créé');
-        }
-      };
-    });
-  }
-
-  setUser(user) {
-    return this.set('user', user);
-  }
-
-  getUser() {
-    return this.get('user');
-  }
-
-  setSettings(settings) {
-    return this.set('settings', settings);
-  }
-
-  getSettings() {
-    return this.get('settings') || {};
-  }
-
-  setCache(key, data) {
-    return this.set('cache_' + key, data);
-  }
-
-  getCache(key) {
-    return this.get('cache_' + key);
-  }
-
-  set(key, value) {
-    if (!this.db) return Promise.reject('DB not initialized');
-
-    return new Promise((resolve, reject) => {
-      const tx = this.db.transaction(this.storeName, 'readwrite');
-      const store = tx.objectStore(this.storeName);
-      const request = store.put(value, key);
-
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-    });
-  }
-
-  get(key) {
-    if (!this.db) return null;
-
-    return new Promise((resolve, reject) => {
-      const tx = this.db.transaction(this.storeName, 'readonly');
-      const store = tx.objectStore(this.storeName);
-      const request = store.get(key);
-
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+  // ===== UI =====
+  showToast(message) {
+    const toast = document.getElementById('toast');
+    toast.textContent = message;
+    toast.classList.add('show');
+    setTimeout(() => toast.classList.remove('show'), 3000);
   }
 }
 
-// ===== INITIALISATION GLOBALE =====
-let app;
+// ===== FONCTIONS GLOBALES =====
+const app = new GVSApp();
 
-document.addEventListener('DOMContentLoaded', () => {
-  app = new GVSApp();
-});
+function show(page) {
+  app.show(page);
+}
 
-// Fonctions globales pour HTML (onclick)
-function show(page) { app?.show(page); }
-function doLogin() { app?.doLogin(); }
-function doSignup() { app?.doSignup(); }
-function doLogout() { app?.doLogout(); }
-function switchAuthTab(tab) { app?.switchAuthTab(tab); }
-function doSearch() { app?.doSearch(); }
-function openInscription() { app?.openInscription(); }
-function saveProfile() { app?.saveProfile(); }
-function markNotificationsSeen() { app?.markNotificationsSeen(); }
-function toggleTheme() { app?.toggleTheme(); }
-function closeApp() { app?.closeApp(); }
+function doLogin() {
+  app.doLogin();
+}
 
-// Admin
-function login() { app?.login(); }
-function logout() { app?.logout(); }
-function addFormation() { app?.addFormation(); }
-function addAnnouncement() { app?.addAnnouncement(); }
-function addCourse() { app?.addCourse(); }
-function addAdBanner() { app?.addAdBanner(); }
-function previewCourseImage(el) { app?.previewCourseImage(el); }
-function previewAdImage(el) { app?.previewAdImage(el); }
-function saveSettings() { app?.saveSettings(); }
-function changePass() { app?.changePass(); }
-function exportData() { app?.exportData(); }
-function importData(el) { app?.importData(el); }
+function doSignup() {
+  app.doSignup();
+}
+
+function doLogout() {
+  app.doLogout();
+}
+
+function switchAuthTab(tab) {
+  const loginTab = document.getElementById('loginTab');
+  const signupTab = document.getElementById('signupTab');
+  const tabLoginBtn = document.getElementById('tabLoginBtn');
+  const tabSignupBtn = document.getElementById('tabSignupBtn');
+
+  if (tab === 'login') {
+    loginTab.classList.remove('hidden');
+    signupTab.classList.add('hidden');
+    tabLoginBtn.classList.add('active');
+    tabSignupBtn.classList.remove('active');
+  } else {
+    loginTab.classList.add('hidden');
+    signupTab.classList.remove('hidden');
+    tabLoginBtn.classList.remove('active');
+    tabSignupBtn.classList.add('active');
+  }
+}
+
+function saveProfile() {
+  app.saveProfile();
+}
+
+function doSearch() {
+  app.doSearch();
+}
+
+function exportData() {
+  app.exportData();
+}
+
+function importData(input) {
+  app.importData(input);
+}
+
+function markNotificationsSeen() {
+  app.markNotificationsSeen();
+}
+
+function toggleTheme() {
+  const html = document.documentElement;
+  const current = html.getAttribute('data-theme');
+  const newTheme = current === 'light' ? 'dark' : 'light';
+  html.setAttribute('data-theme', newTheme);
+  localStorage.setItem('gvsplus_theme', newTheme);
+}
+
+// Charger le thème sauvegardé
+const savedTheme = localStorage.getItem('gvsplus_theme') || 'light';
+document.documentElement.setAttribute('data-theme', savedTheme);
