@@ -1,0 +1,20 @@
+[build]
+command = ""
+publish = "."
+
+[[redirects]]
+from = "/*"
+to = "/index.html"
+status = 200
+
+[[headers]]
+for = "/*"
+[headers.values]
+Cache-Control = "public, max-age=3600"
+X-Content-Type-Options = "nosniff"
+X-Frame-Options = "SAMEORIGIN"
+
+[[headers]]
+for = "/service-worker.js"
+[headers.values]
+Cache-Control = "max-age=0, must-revalidate"
